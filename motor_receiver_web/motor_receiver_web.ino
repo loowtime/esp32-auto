@@ -11,6 +11,11 @@
 const int IN1 = 18, IN2 = 19, ENA = 23; // Kanal A -> rechter Motor
 const int IN3 = 16, IN4 = 17, ENB = 22; // Kanal B -> linker Motor
 
+// ---------- Ultraschall (HC-SR04) ----------
+const int TRIG = 4, ECHO = 34; // Echo am reinen Eingangs-Pin 34
+const int US_VCC = 13;         // shortcut: Sensor-Strom kommt von GPIO 13, 5V-Pin vom Adapterboard liefert nicht
+int dist = -1;                // cm, -1 = keine Messung
+
 // ---------- Kalibrierung (HIER ANPASSEN, wenn Auto driftet) ----------
 const int L_MIN = 60, L_MAX = 220;
 const int R_MIN = 75, R_MAX = 220;
@@ -42,6 +47,7 @@ button:active{background:#0a7}
   <div></div><button data-k="S">&#9660;</button><div></div>
 </div>
 <p>Tempo: <span id=v>70</span>%<input id=speed type=range min=20 max=100 value=70 style="width:220px">
+<p>Abstand: <span id=d>–</span> cm</p>
 <p>Am PC: WASD halten</p>
 <script>
 const keymap={w:"W",a:"A",s:"S",d:"D"};
@@ -54,6 +60,7 @@ function conn(){
   ws=new WebSocket("ws://"+location.hostname+":81");
   ws.onopen=()=>{dot.style.background="#0a7";clearInterval(hb);hb=setInterval(()=>{if(cur)ws.send(cur)},250);sendSpeed();if(cur)ws.send(cur)};
   ws.onclose=()=>{dot.style.background="#c00";clearInterval(hb);setTimeout(conn,1000)};
+  ws.onmessage=e=>{if(e.data[0]=="D")document.getElementById("d").textContent=e.data.slice(1)};
 }
 conn();
 function press(k){cur=k;if(ws&&ws.readyState==1)ws.send(k)}
@@ -116,8 +123,12 @@ void onWs(uint8_t n, WStype_t type, uint8_t *payload, size_t len) {
 
 void setup() {
   Serial.begin(115200);
+  Serial.println("VERSION: AUTO-GUT-V1 (Ultraschall, Rueckdrift-VORHER)");
   pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
   pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
+  pinMode(US_VCC, OUTPUT); digitalWrite(US_VCC, HIGH);
+  pinMode(TRIG, OUTPUT); digitalWrite(TRIG, LOW);
+  pinMode(ECHO, INPUT);
 
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
   ledcAttach(ENA, 20000, 8);
@@ -168,6 +179,24 @@ void loop() {
   lastTick = millis();
 
   if (lastCmd != 0 && millis() - lastCmd > TIMEOUT) cmd = 'X';
+
+  // Ultraschall: alle 5 Ticks (~100 ms) messen, 1x pro Sekunde senden
+  static uint8_t pingTick = 0;
+  if (++pingTick >= 5) {
+    pingTick = 0;
+    digitalWrite(TRIG, LOW);  delayMicroseconds(4);
+    digitalWrite(TRIG, HIGH); delayMicroseconds(10);
+    digitalWrite(TRIG, LOW);
+    unsigned long us = pulseIn(ECHO, HIGH, 25000); // max ~4 m
+    dist = us ? (int)(us / 58) : -1;
+    // Später hier: Buzzer-Logik (Piep wird schneller bei kleinerem Abstand)
+  }
+  static uint32_t lastSend = 0;
+  if (millis() - lastSend > 1000) {
+    lastSend = millis();
+    char msg[8]; snprintf(msg, sizeof(msg), "D%d", dist);
+    wsServer.broadcastTXT(msg);
+  }
 
   updateTargets();
   ramp();
